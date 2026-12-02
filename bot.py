@@ -3,7 +3,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 from urllib.parse import urljoin, urlparse, parse_qs
 
@@ -200,7 +199,7 @@ def main():
     # First successful run only establishes a baseline; it does not flood Telegram
     # with old notices already published before the bot was configured.
     if not state.get("initialized"):
-        state = {"initialized": True, "seen_ids": sorted(current), "last_scan": int(time.time())}
+        state = {"initialized": True, "seen_ids": sorted(current)}
         save_state(state)
         print(f"Baseline saved ({len(current)} existing notices); no alerts sent.")
         return
@@ -210,7 +209,6 @@ def main():
         print(f"Sent alert for {item['reference']}")
 
     state["seen_ids"] = sorted(seen | current)
-    state["last_scan"] = int(time.time())
     save_state(state)
     print(f"Scan complete. New matching notices: {len(new_items)}")
 
