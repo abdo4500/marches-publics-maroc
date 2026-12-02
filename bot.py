@@ -1,0 +1,219 @@
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.parse import urljoin, urlparse, parse_qs
+
+import requests
+from bs4 import BeautifulSoup
+
+BASE = "https://www.marchespublics.gov.ma/"
+PORTAL = "https://www.marchespublics.gov.ma/index.php"
+STATE_PATH = Path("state.json")
+STATE_PATH.touch(exist_ok=True)
+KEYWORDS = [
+    "fourniture", "fournitures", "materiel agricole", "matériel agricole",
+    "equipement agricole", "équipement agricole", "agricole", "agriculture",
+    "tracteur", "moissonneuse", "motoculteur", "charrue", "semoir",
+    "irrigation", "goutte a goutte", "goutte-à-goutte", "pompage",
+    "pompe", "forage", "arrosage", "serre", "semence", "semences",
+    "engrais", "fertilisant", "phytosanitaire", "elevage", "élevage",
+    "apiculture", "ruche", "rucher", "abreuvement", "materiel d'elevage",
+    "matériel d'élevage", "alimentation animale", "equipements", "équipements"
+]
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; MarchesPublicsMarocAlert/1.0; +https://github.com/abdo4500/marches-publics-maroc)",
+    "Accept-Language": "fr-FR,fr;q=0.9,ar;q=0.8"
+}
+session = requests.Session()
+session.headers.update(HEADERS)
+
+
+def clean(text):
+    return re.sub(r"\\s+", " ", text or "").strip()
+
+
+def get_soup(url):
+    response = session.get(url, timeout=30)
+    response.raise_for_status()
+    return BeautifulSoup(response.text, "html.parser")
+
+
+def collect_detail_links():
+    # The portal exposes public consultation lists and advanced search pages.
+    candidates = [
+        PORTAL + "?page=entreprise.ListePPs",
+        PORTAL + "?page=entreprise.EntrepriseAdvancedSearch&AllCons=&EnCours=",
+        PORTAL + "?page=entreprise.EntrepriseAdvancedSearch&AllCons=&EnCours=&domaineActivite=2.10",
+    ]
+    found = {}
+    for url in candidates:
+        try:
+            soup = get_soup(url)
+        except requests.RequestException as exc:
+            print(f"Could not read listing {url}: {exc}")
+            continue
+
+        for a in soup.select("a[href]"):
+            href = a.get("href", "")
+            if "EntrepriseDetailsConsultation" not in href or "refConsultation=" not in href:
+                continue
+            absolute = urljoin(BASE, href)
+            ref = parse_qs(urlparse(absolute).query).get("refConsultation", [""])[0]
+            if ref:
+                found[ref] = absolute
+
+        # Include pagination links when the portal exposes them as normal URLs.
+        for a in soup.select("a[href]"):
+            href = a.get("href", "")
+            if "EntrepriseAdvancedSearch" in href and href not in candidates:
+                next_url = urljoin(BASE, href)
+                try:
+                    next_soup = get_soup(next_url)
+                    for detail in next_soup.select("a[href]"):
+                        dhref = detail.get("href", "")
+                        if "EntrepriseDetailsConsultation" in dhref and "refConsultation=" in dhref:
+                            absolute = urljoin(BASE, dhref)
+                            ref = parse_qs(urlparse(absolute).query).get("refConsultation", [""])[0]
+                            if ref:
+                                found[ref] = absolute
+                except requests.RequestException:
+                    pass
+    return found
+
+
+def parse_detail(ref, url):
+    soup = get_soup(url)
+    text = clean(soup.get_text(" ", strip=True))
+    # Ignore pages that are not consultation announcements.
+    if "Détails de la consultation" not in text and "Details de la consultation" not in text:
+        return None
+
+    title = ""
+    for marker in ("Objet :", "Objet:"):
+        if marker in text:
+            title = text.split(marker, 1)[1].split("Date de mise en ligne", 1)[0].strip()
+            break
+    if not title:
+        title = clean(soup.title.get_text(" ", strip=True) if soup.title else "Nouvel appel d'offres")
+
+    def field(*labels):
+        for label in labels:
+            match = re.search(re.escape(label) + r"\\s*(.*?)\\s*(?=(?:Référence|Objet|Date de mise en ligne|Date et heure limite|Acheteur public|Type d'annonce|Catégorie principale|Lieu d'exécution|$))", text, re.I)
+            if match:
+                return clean(match.group(1))
+        return ""
+
+    category = field("Catégorie principale :")
+    buyer = field("Acheteur public :")
+    deadline = field("Date et heure limite de remise des plis :", "Date et heure limite de remise des plis:")
+    published = field("Date de mise en ligne :")
+    place = field("Lieu d'exécution :")
+    reference = field("Référence :") or ref
+
+    haystack = (title + " " + category + " " + text).lower()
+    matched = [kw for kw in KEYWORDS if kw in haystack]
+    if not matched:
+        return None
+
+    return {
+        "id": ref,
+        "reference": reference,
+        "title": title[:1200],
+        "category": category,
+        "buyer": buyer,
+        "published": published,
+        "deadline": deadline,
+        "place": place,
+        "url": url,
+        "matched_keywords": ", ".join(matched[:8]),
+    }
+
+
+def telegram_send(message):
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    chat_id = os.environ["TELEGRAM_CHAT_ID"]
+    api = f"https://api.telegram.org/bot{token}/sendMessage"
+    response = requests.post(api, json={
+        "chat_id": chat_id,
+        "text": message,
+        "disable_web_page_preview": True
+    }, timeout=25)
+    response.raise_for_status()
+    payload = response.json()
+    if not payload.get("ok"):
+        raise RuntimeError(f"Telegram API error: {payload}")
+
+
+def format_alert(item):
+    return (
+        "🆕 NOUVEL APPEL D'OFFRES — MAROC\n\n"
+        f"📌 Référence : {item['reference']}\n"
+        f"📦 Objet : {item['title']}\n"
+        f"🏢 Acheteur : {item['buyer'] or 'Voir le portail'}\n"
+        f"🗂 Catégorie : {item['category'] or 'À vérifier'}\n"
+        f"📍 Lieu : {item['place'] or 'Maroc'}\n"
+        f"🗓 Publication : {item['published'] or 'Voir le portail'}\n"
+        f"⏰ Dernier délai : {item['deadline'] or 'Voir le portail'}\n"
+        f"🔎 Correspondance : {item['matched_keywords']}\n\n"
+        f"🔗 {item['url']}\n\n"
+        "Vérifiez toujours l'avis et le dossier officiel avant de préparer une offre."
+    )
+
+
+def load_state():
+    try:
+        return json.loads(STATE_PATH.read_text(encoding="utf-8") or "{}")
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def save_state(state):
+    STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def main():
+    if not os.getenv("TELEGRAM_BOT_TOKEN") or not os.getenv("TELEGRAM_CHAT_ID"):
+        print("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID secret.", file=sys.stderr)
+        sys.exit(2)
+
+    state = load_state()
+    seen = set(state.get("seen_ids", []))
+    links = collect_detail_links()
+    print(f"Found {len(links)} consultation detail links.")
+
+    current = set(links)
+    new_items = []
+    for ref, url in links.items():
+        if ref in seen:
+            continue
+        try:
+            item = parse_detail(ref, url)
+            if item:
+                new_items.append(item)
+        except requests.RequestException as exc:
+            print(f"Could not parse {ref}: {exc}")
+
+    # First successful run only establishes a baseline; it does not flood Telegram
+    # with old notices already published before the bot was configured.
+    if not state.get("initialized"):
+        state = {"initialized": True, "seen_ids": sorted(current), "last_scan": int(time.time())}
+        save_state(state)
+        print(f"Baseline saved ({len(current)} existing notices); no alerts sent.")
+        return
+
+    for item in new_items:
+        telegram_send(format_alert(item))
+        print(f"Sent alert for {item['reference']}")
+
+    state["seen_ids"] = sorted(seen | current)
+    state["last_scan"] = int(time.time())
+    save_state(state)
+    print(f"Scan complete. New matching notices: {len(new_items)}")
+
+
+if __name__ == "__main__":
+    main()
