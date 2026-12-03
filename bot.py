@@ -52,9 +52,9 @@ def get_soup(url):
 def collect_detail_links():
     # The portal exposes public consultation lists and advanced search pages.
     candidates = [
-        PORTAL + "?page=entreprise.ListePPs",
-        PORTAL + "?page=entreprise.EntrepriseAdvancedSearch&AllCons=&EnCours=",
-        PORTAL + "?page=entreprise.EntrepriseAdvancedSearch&AllCons=&EnCours=&domaineActivite=2.10",
+        PORTAL + "?AllCons=&EnCours=&page=entreprise.EntrepriseAdvancedSearch&searchAnnCons=",
+        PORTAL + "?page=entreprise.EntrepriseAdvancedSearch&AllCons=&EnCours=&searchAnnCons=",
+        "https://www.marchespublics.gov.ma/pmmp/",
     ]
     found = {}
     successful_pages = 0
