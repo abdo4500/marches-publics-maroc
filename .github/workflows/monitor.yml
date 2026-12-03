@@ -1,6 +1,8 @@
 name: Marches Publics Maroc Alert
 
 on:
+  push:
+    branches: [main]
   schedule:
     # Morocco local time (UTC+1): portal access is advertised 07:30–00:00.
     - cron: "30,45 6 * * *"
