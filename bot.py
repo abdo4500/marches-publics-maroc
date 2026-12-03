@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urljoin, urlparse, parse_qs
 
@@ -100,10 +101,6 @@ def collect_detail_links():
 def parse_detail(ref, url):
     soup = get_soup(url)
     text = clean(soup.get_text(" ", strip=True))
-    # Ignore pages that are not consultation announcements.
-    if "Détails de la consultation" not in text and "Details de la consultation" not in text:
-        return None
-
     title = ""
     for marker in ("Objet :", "Objet:"):
         if marker in text:
@@ -126,11 +123,6 @@ def parse_detail(ref, url):
     place = field("Lieu d'exécution :")
     reference = field("Référence :") or ref
 
-    haystack = (title + " " + category + " " + text).lower()
-    matched = [kw for kw in KEYWORDS if kw in haystack]
-    if not matched:
-        return None
-
     return {
         "id": ref,
         "reference": reference,
@@ -141,7 +133,7 @@ def parse_detail(ref, url):
         "deadline": deadline,
         "place": place,
         "url": url,
-        "matched_keywords": ", ".join(matched[:8]),
+        "matched_keywords": "Tous les marchés publics (sans filtre de domaine)",
     }
 
 
@@ -199,15 +191,16 @@ def main():
 
     current = set(links)
     new_items = []
+    failed_ids = set()
     for ref, url in links.items():
         if ref in seen:
             continue
         try:
             item = parse_detail(ref, url)
-            if item:
-                new_items.append(item)
+            new_items.append(item)
         except requests.RequestException as exc:
-            print(f"Could not parse {ref}: {exc}")
+            failed_ids.add(ref)
+            print(f"Could not parse {ref}; it will be retried next scan: {exc}")
 
     # First successful run only establishes a baseline; it does not flood Telegram
     # with old notices already published before the bot was configured.
@@ -217,13 +210,17 @@ def main():
         print(f"Baseline saved ({len(current)} existing notices); no alerts sent.")
         return
 
+    sent_ids = set()
     for item in new_items:
         telegram_send(format_alert(item))
+        sent_ids.add(item["id"])
         print(f"Sent alert for {item['reference']}")
 
-    state["seen_ids"] = sorted(seen | current)
+    # Only mark an announcement as seen after Telegram confirms delivery.
+    # Failed detail pages remain unseen and will be retried on the next scan.
+    state["seen_ids"] = sorted(seen | sent_ids)
     save_state(state)
-    print(f"Scan complete. New matching notices: {len(new_items)}")
+    print(f"Scan complete. New public tenders sent: {len(sent_ids)}; failed and queued for retry: {len(failed_ids)}")
 
 
 if __name__ == "__main__":
