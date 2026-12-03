@@ -162,17 +162,10 @@ def telegram_send(message):
 
 def format_alert(item):
     return (
-        "🆕 NOUVEL APPEL D'OFFRES — MAROC\n\n"
-        f"📌 Référence : {item['reference']}\n"
         f"📦 Objet : {item['title']}\n"
-        f"🏢 Acheteur : {item['buyer'] or 'Voir le portail'}\n"
-        f"🗂 Catégorie : {item['category'] or 'À vérifier'}\n"
-        f"📍 Lieu : {item['place'] or 'Maroc'}\n"
-        f"🗓 Publication : {item['published'] or 'Voir le portail'}\n"
-        f"⏰ Dernier délai : {item['deadline'] or 'Voir le portail'}\n"
-        f"🔎 Correspondance : {item['matched_keywords']}\n\n"
-        f"🔗 {item['url']}\n\n"
-        "Vérifiez toujours l'avis et le dossier officiel avant de préparer une offre."
+        f"📍 Ville : {item['place'] or 'Non précisée'}\n"
+        f"📅 Date limite : {item['deadline'] or 'Voir le lien officiel'}\n"
+        f"🔗 Lien direct : {item['url']}"
     )
 
 
