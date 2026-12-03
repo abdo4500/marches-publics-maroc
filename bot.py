@@ -141,15 +141,23 @@ def telegram_send(message):
     token = os.environ["TELEGRAM_BOT_TOKEN"]
     chat_id = os.environ["TELEGRAM_CHAT_ID"]
     api = f"https://api.telegram.org/bot{token}/sendMessage"
+    # Telegram sendMessage limit is 4096 characters; leave a safe margin.
+    if len(message) > 3500:
+        message = message[:3450].rstrip() + "\n\n… تفاصيل إضافية في رابط الإعلان الرسمي."
     response = requests.post(api, json={
         "chat_id": chat_id,
         "text": message,
         "disable_web_page_preview": True
     }, timeout=25)
-    response.raise_for_status()
-    payload = response.json()
-    if not payload.get("ok"):
-        raise RuntimeError(f"Telegram API error: {payload}")
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {"description": response.text[:500]}
+    if not response.ok or not payload.get("ok"):
+        raise RuntimeError(
+            f"Telegram API error HTTP {response.status_code}: "
+            f"{payload.get('description', payload)}"
+        )
 
 
 def format_alert(item):
