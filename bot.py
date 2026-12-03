@@ -32,7 +32,7 @@ session.headers.update(HEADERS)
 
 
 def clean(text):
-    return re.sub(r"\\s+", " ", text or "").strip()
+    return re.sub(r"\s+", " ", text or "").strip()
 
 
 def get_soup(url):
@@ -101,7 +101,7 @@ def parse_detail(ref, url):
 
     def field(*labels):
         for label in labels:
-            match = re.search(re.escape(label) + r"\\s*(.*?)\\s*(?=(?:Référence|Objet|Date de mise en ligne|Date et heure limite|Acheteur public|Type d'annonce|Catégorie principale|Lieu d'exécution|$))", text, re.I)
+            match = re.search(re.escape(label) + r"\s*(.*?)\s*(?=(?:Référence|Objet|Date de mise en ligne|Date et heure limite|Acheteur public|Type d'annonce|Catégorie principale|Lieu d'exécution|$))", text, re.I)
             if match:
                 return clean(match.group(1))
         return ""
