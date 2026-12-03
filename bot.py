@@ -1,4 +1,5 @@
 import json
+import html
 import os
 import re
 import subprocess
@@ -141,31 +142,60 @@ def telegram_send(message):
     token = os.environ["TELEGRAM_BOT_TOKEN"]
     chat_id = os.environ["TELEGRAM_CHAT_ID"]
     api = f"https://api.telegram.org/bot{token}/sendMessage"
-    # Telegram sendMessage limit is 4096 characters; leave a safe margin.
-    if len(message) > 3500:
-        message = message[:3450].rstrip() + "\n\n… تفاصيل إضافية في رابط الإعلان الرسمي."
-    response = requests.post(api, json={
-        "chat_id": chat_id,
-        "text": message,
-        "disable_web_page_preview": True
-    }, timeout=25)
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = {"description": response.text[:500]}
-    if not response.ok or not payload.get("ok"):
-        raise RuntimeError(
-            f"Telegram API error HTTP {response.status_code}: "
-            f"{payload.get('description', payload)}"
-        )
+
+    # Retry temporary network/Telegram failures instead of stopping the whole scan.
+    for attempt in range(5):
+        try:
+            response = requests.post(api, json={
+                "chat_id": chat_id,
+                "text": message,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True
+            }, timeout=30)
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {"description": response.text[:500]}
+
+            if response.ok and payload.get("ok"):
+                return
+
+            description = str(payload.get("description", payload))
+            retryable = response.status_code == 429 or response.status_code >= 500
+            if not retryable:
+                raise RuntimeError(
+                    f"Telegram API error HTTP {response.status_code}: {description}"
+                )
+            if response.status_code == 429:
+                wait = int(payload.get("parameters", {}).get("retry_after", 5))
+            else:
+                wait = min(5 * (attempt + 1), 30)
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            if attempt == 4:
+                raise RuntimeError(f"Telegram connection failed after retries: {exc}") from exc
+            wait = min(5 * (attempt + 1), 30)
+
+        if attempt < 4:
+            print(f"Temporary Telegram error; retrying in {wait}s (attempt {attempt + 1}/5).")
+            time.sleep(wait)
+
+    raise RuntimeError("Telegram send failed after 5 attempts.")
 
 
 def format_alert(item):
+    # Escape scraped portal text so special characters cannot break Telegram HTML.
+    title = html.escape(item.get("title") or "Objet non précisé")
+    place = html.escape(item.get("place") or "Non précisée")
+    deadline = html.escape(item.get("deadline") or "Voir le lien officiel")
+    url = html.escape(item["url"], quote=True)
     return (
-        f"📦 Objet : {item['title']}\n"
-        f"📍 Ville : {item['place'] or 'Non précisée'}\n"
-        f"📅 Date limite : {item['deadline'] or 'Voir le lien officiel'}\n"
-        f"🔗 Lien direct : {item['url']}"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "📢 <b>NOUVEL APPEL D’OFFRES</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"📦 <b>OBJET</b>\n{title}\n\n"
+        f"📍 <b>VILLE</b>\n{place}\n\n"
+        f"📅 <b>DATE LIMITE</b>\n{deadline}\n\n"
+        f"🔗 <a href=\"{url}\">CONSULTER L’ANNONCE OFFICIELLE</a>"
     )
 
 
@@ -217,7 +247,13 @@ def main():
 
     sent_ids = set()
     for item in new_items:
-        telegram_send(format_alert(item))
+        try:
+            telegram_send(format_alert(item))
+        except Exception as exc:
+            failed_ids.add(item["id"])
+            print(f"Telegram send failed for {item['reference']}; queued for retry: {exc}")
+            continue
+
         sent_ids.add(item["id"])
         if not backfill_complete:
             backfill_sent.add(item["id"])
