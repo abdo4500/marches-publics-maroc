@@ -190,10 +190,17 @@ def main():
     print(f"Found {len(links)} consultation detail links.")
 
     current = set(links)
+    # One-time backlog delivery: send the 73 notices already collected in the
+    # initial baseline. Progress is saved after every successful Telegram send,
+    # so a retry continues without duplicating messages.
+    backfill_complete = state.get("backfill_complete", False)
+    backfill_sent = set(state.get("backfill_sent_ids", []))
     new_items = []
     failed_ids = set()
     for ref, url in links.items():
-        if ref in seen:
+        if backfill_complete and ref in seen:
+            continue
+        if not backfill_complete and ref in backfill_sent:
             continue
         try:
             item = parse_detail(ref, url)
@@ -202,25 +209,29 @@ def main():
             failed_ids.add(ref)
             print(f"Could not parse {ref}; it will be retried next scan: {exc}")
 
-    # First successful run only establishes a baseline; it does not flood Telegram
-    # with old notices already published before the bot was configured.
     if not state.get("initialized"):
-        state = {"initialized": True, "seen_ids": sorted(current)}
+        state["initialized"] = True
+        state["seen_ids"] = []
         save_state(state)
-        print(f"Baseline saved ({len(current)} existing notices); no alerts sent.")
-        return
 
     sent_ids = set()
     for item in new_items:
         telegram_send(format_alert(item))
         sent_ids.add(item["id"])
+        if not backfill_complete:
+            backfill_sent.add(item["id"])
+            state["backfill_sent_ids"] = sorted(backfill_sent)
+        state["seen_ids"] = sorted(seen | sent_ids | backfill_sent)
+        save_state(state)
         print(f"Sent alert for {item['reference']}")
+        time.sleep(1.2)
 
-    # Only mark an announcement as seen after Telegram confirms delivery.
-    # Failed detail pages remain unseen and will be retried on the next scan.
-    state["seen_ids"] = sorted(seen | sent_ids)
+    if not backfill_complete and not failed_ids and len(backfill_sent) >= len(current):
+        state["backfill_complete"] = True
+        print(f"Backlog delivery complete: {len(backfill_sent)} notices sent.")
+    state["seen_ids"] = sorted(seen | sent_ids | backfill_sent)
     save_state(state)
-    print(f"Scan complete. New public tenders sent: {len(sent_ids)}; failed and queued for retry: {len(failed_ids)}")
+    print(f"Scan complete. Public tenders sent this run: {len(sent_ids)}; failed and queued for retry: {len(failed_ids)}")
 
 
 if __name__ == "__main__":
