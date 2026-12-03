@@ -36,9 +36,16 @@ def clean(text):
 
 
 def get_soup(url):
-    response = session.get(url, timeout=30)
-    response.raise_for_status()
-    return BeautifulSoup(response.text, "html.parser")
+    last_error = None
+    for attempt in range(3):
+        try:
+            response = session.get(url, timeout=30)
+            response.raise_for_status()
+            return BeautifulSoup(response.text, "html.parser")
+        except requests.RequestException as exc:
+            last_error = exc
+            time.sleep(3 * (attempt + 1))
+    raise last_error
 
 
 def collect_detail_links():
@@ -49,9 +56,11 @@ def collect_detail_links():
         PORTAL + "?page=entreprise.EntrepriseAdvancedSearch&AllCons=&EnCours=&domaineActivite=2.10",
     ]
     found = {}
+    successful_pages = 0
     for url in candidates:
         try:
             soup = get_soup(url)
+            successful_pages += 1
         except requests.RequestException as exc:
             print(f"Could not read listing {url}: {exc}")
             continue
@@ -81,6 +90,10 @@ def collect_detail_links():
                                 found[ref] = absolute
                 except requests.RequestException:
                     pass
+    if successful_pages == 0:
+        raise RuntimeError("All official portal listing pages failed; refusing to mark an empty baseline.")
+    if not found:
+        raise RuntimeError("Portal pages loaded but no consultation links were found; selector/page structure needs review.")
     return found
 
 
