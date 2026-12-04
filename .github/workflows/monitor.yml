@@ -4,9 +4,10 @@ on:
   push:
     branches: [main]
   schedule:
-    # Morocco local time (UTC+1): portal access is advertised 07:30–00:00.
-    - cron: "30,45 6 * * *"
-    - cron: "*/15 7-22 * * *"
+    # Run every 15 minutes across the UTC hours that cover Morocco's
+    # 07:30–00:00 portal window in both standard and Ramadan time.
+    # bot.py applies the exact Africa/Casablanca local-time gate.
+    - cron: "*/15 6-23 * * *"
   workflow_dispatch:
 
 permissions:
