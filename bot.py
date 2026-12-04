@@ -7,6 +7,8 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from datetime import datetime, time as clock_time
+from zoneinfo import ZoneInfo
 from urllib.parse import urljoin, urlparse, parse_qs
 
 import requests
@@ -244,25 +246,44 @@ def telegram_send(message):
     raise RuntimeError("Telegram send failed after 5 attempts.")
 
 
+def _short(value, limit):
+    value = clean(str(value or ""))
+    return value if len(value) <= limit else value[:limit - 1].rstrip() + "…"
+
+
 def format_alert(item):
-    # Escape scraped portal text so special characters cannot break Telegram HTML.
-    title = html.escape(item.get("title") or "Objet non précisé")
-    place = html.escape(item.get("place") or "Non précisée")
-    deadline = html.escape(item.get("deadline") or "Voir le lien officiel")
-    url = html.escape(item["url"], quote=True)
-    source_label = html.escape(item.get("source_label", "Portail officiel"))
-    summary = html.escape(item.get("summary", ""))
-    summary_line = f"\\n\\n📝 <b>INFORMATIONS</b>\\n{summary}" if summary else ""
-    return (
-        "━━━━━━━━━━━━━━━━━━\n"
-        "📢 <b>NOUVEL APPEL D’OFFRES</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        f"📦 <b>OBJET</b>\n{title}\n\n"
-        f"📍 <b>VILLE</b>\n{place}\n\n"
-        f"📅 <b>DATE LIMITE</b>\n{deadline}\n\n"
-        f"🔗 <a href=\"{url}\">CONSULTER L’ANNONCE ({source_label})</a>"
-        f"{summary_line}"
+    # Telegram accepts at most 4096 characters. Keep a generous safety margin
+    # because HTML escaping can expand scraped text.
+    title = html.escape(_short(item.get("title") or "Objet non précisé", 650))
+    place = html.escape(_short(item.get("place") or "Non précisée", 120))
+    deadline = html.escape(_short(item.get("deadline") or "Voir le lien de l'annonce", 120))
+    reference = html.escape(_short(item.get("reference") or item.get("id") or "N/A", 120))
+    url = html.escape(str(item.get("url") or ""), quote=True)
+    source_label = html.escape(_short(item.get("source_label") or "Portail officiel", 80))
+    summary = html.escape(_short(item.get("summary") or "", 450))
+
+    message = (
+        "━━━━━━━━━━━━━━━━━━\\n"
+        "📢 <b>NOUVEL APPEL D’OFFRES</b>\\n"
+        "━━━━━━━━━━━━━━━━━━\\n\\n"
+        f"📌 <b>RÉFÉRENCE</b> : {reference}\\n"
+        f"📦 <b>OBJET</b>\\n{title}\\n\\n"
+        f"📍 <b>VILLE</b> : {place}\\n"
+        f"📅 <b>DATE LIMITE</b> : {deadline}\\n"
+        f"🔗 <a href=\"{url}\">OUVRIR L’ANNONCE — {source_label}</a>"
     )
+    if summary:
+        message += f"\\n\\n📝 <b>DÉTAILS</b>\\n{summary}"
+
+    if len(message) > 3800:
+        message = (
+            "📢 <b>NOUVEL APPEL D’OFFRES</b>\\n"
+            f"Réf. : {reference}\\n"
+            f"{_short(title, 350)}\\n"
+            f"📅 {deadline}\\n"
+            f"🔗 <a href=\"{url}\">Ouvrir l’annonce</a>"
+        )
+    return message
 
 
 def load_state():
@@ -276,71 +297,111 @@ def save_state(state):
     STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def morocco_now():
+    return datetime.now(ZoneInfo("Africa/Casablanca"))
+
+
 def main():
     if not os.getenv("TELEGRAM_BOT_TOKEN") or not os.getenv("TELEGRAM_CHAT_ID"):
         print("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID secret.", file=sys.stderr)
         sys.exit(2)
 
+    now = morocco_now()
+    event_name = os.getenv("GITHUB_EVENT_NAME", "")
+    # Scheduled runs follow the portal's published daily window in Morocco.
+    # Manual runs and code pushes remain available for immediate testing.
+    if event_name == "schedule" and not (clock_time(7, 30) <= now.time() < clock_time(23, 59, 59)):
+        print(f"Outside portal monitoring hours: {now:%Y-%m-%d %H:%M:%S %Z}. Skipping scheduled scan.")
+        return
+
     state = load_state()
-    seen = set(state.get("seen_ids", []))
+    seen = {str(value) for value in state.get("seen_ids", [])}
+    pending = state.get("pending_items", {})
+    if not isinstance(pending, dict):
+        pending = {}
+
+    # Discover new notices from the official portal; use the Atom feed only
+    # when the official listing is unavailable.
     source = "official"
+    links = {}
     try:
         links = collect_detail_links()
         print(f"Official portal: found {len(links)} consultation detail links.")
     except Exception as official_error:
         print(f"Official portal unavailable: {official_error}")
-        print("Trying the backup Atom feed.")
-        links = collect_feed_items()
-        source = "feed"
-        print(f"Backup feed: found {len(links)} recent notices.")
+        try:
+            links = collect_feed_items()
+            source = "feed"
+            print(f"Backup Atom feed: found {len(links)} recent notices.")
+        except Exception as feed_error:
+            print(f"Backup feed also unavailable: {feed_error}")
+            print("Continuing with the durable Telegram pending queue.")
 
-    current = set(links)
-    # One-time backlog delivery: progress is saved after every successful send.
-    backfill_complete = state.get("backfill_complete", False)
-    backfill_sent = set(state.get("backfill_sent_ids", []))
-    new_items = []
-    failed_ids = set()
+    added = 0
     for ref, value in links.items():
-        if backfill_complete and ref in seen:
-            continue
-        if not backfill_complete and ref in backfill_sent:
+        key = str(ref)
+        if key in seen or key in pending:
             continue
         try:
-            item = value if source == "feed" else parse_detail(ref, value)
-            new_items.append(item)
-        except requests.RequestException as exc:
-            failed_ids.add(ref)
-            print(f"Could not parse {ref}; it will be retried next scan: {exc}")
+            if source == "feed":
+                item = value
+            else:
+                item = parse_detail(ref, value)
+                item["source_label"] = "Portail officiel"
+        except Exception as exc:
+            # Keep a usable alert and its direct link even if the detail page
+            # temporarily fails. The item must not disappear between scans.
+            print(f"Detail unavailable for {ref}; keeping a link-only alert: {exc}")
+            item = {
+                "id": key,
+                "reference": key,
+                "title": f"Nouvel appel d'offres — Référence {key}",
+                "place": "",
+                "deadline": "",
+                "url": value,
+                "source_label": "Portail officiel",
+            }
+        pending[key] = item
+        added += 1
 
-    if not state.get("initialized"):
-        state["initialized"] = True
-        state["seen_ids"] = []
-        save_state(state)
+    state["initialized"] = True
+    state["pending_items"] = pending
+    state["seen_ids"] = sorted(seen)
+    save_state(state)
+    print(f"Added {added} new notice(s) to durable queue; {len(pending)} waiting for Telegram.")
 
-    sent_ids = set()
-    for item in new_items:
+    sent = 0
+    failed = 0
+    # Retry oldest queued alerts first. A notice is marked seen only after
+    # Telegram confirms success; failed messages remain for the next run.
+    for key in list(pending.keys()):
+        item = pending[key]
         try:
             telegram_send(format_alert(item))
         except Exception as exc:
-            failed_ids.add(item["id"])
-            print(f"Telegram send failed for {item['reference']}; queued for retry: {exc}")
+            failed += 1
+            print(f"Telegram send failed for {key}; retained in pending queue: {exc}")
             continue
 
-        sent_ids.add(item["id"])
-        if not backfill_complete:
-            backfill_sent.add(item["id"])
-            state["backfill_sent_ids"] = sorted(backfill_sent)
-        state["seen_ids"] = sorted(seen | sent_ids | backfill_sent)
+        seen.add(key)
+        pending.pop(key, None)
+        state["seen_ids"] = sorted(seen)
+        state["pending_items"] = pending
         save_state(state)
-        print(f"Sent alert for {item['reference']}")
+        sent += 1
+        print(f"Telegram confirmed notice {key}.")
         time.sleep(1.2)
 
-    if not backfill_complete and not failed_ids and len(backfill_sent) >= len(current):
-        state["backfill_complete"] = True
-        print(f"Backlog delivery complete: {len(backfill_sent)} notices sent.")
-    state["seen_ids"] = sorted(seen | sent_ids | backfill_sent)
+    state["seen_ids"] = sorted(seen)
+    state["pending_items"] = pending
+    state["last_scan_local"] = morocco_now().isoformat()
+    state["last_scan_source"] = source if links else "queue-only"
     save_state(state)
-    print(f"Scan complete. Public tenders sent this run: {len(sent_ids)}; failed and queued for retry: {len(failed_ids)}")
+    print(
+        f"FINAL RESULT | source={state['last_scan_source']} | "
+        f"new={added} | sent={sent} | failed={failed} | "
+        f"still_pending={len(pending)} | total_seen={len(seen)}"
+    )
 
 
 if __name__ == "__main__":
