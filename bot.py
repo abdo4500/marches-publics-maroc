@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import urljoin, urlparse, parse_qs
 
@@ -99,6 +100,67 @@ def collect_detail_links():
     return found
 
 
+def collect_feed_items():
+    """
+    Backup source: SPLITGLASS publishes an Atom feed of the latest public
+    tender notices and links each notice back to the official portal.
+    Used only when all official listing pages are unavailable.
+    """
+    feed_url = "https://splitglass.com/appels-offres-maroc/feed.xml"
+    response = session.get(feed_url, timeout=30)
+    response.raise_for_status()
+    root = ET.fromstring(response.content)
+    entries = root.findall(".//{*}entry")
+    if not entries:
+        raise RuntimeError("Backup Atom feed returned no entries.")
+
+    items = {}
+    for entry in entries:
+        def atom_text(name):
+            node = entry.find("{*}" + name)
+            return clean("".join(node.itertext())) if node is not None else ""
+
+        title = atom_text("title")
+        entry_id = atom_text("id")
+        summary_node = entry.find("{*}summary")
+        if summary_node is None:
+            summary_node = entry.find("{*}content")
+        summary_html = "".join(summary_node.itertext()) if summary_node is not None else ""
+        summary = clean(BeautifulSoup(summary_html, "html.parser").get_text(" ", strip=True))
+
+        links = entry.findall("{*}link")
+        hrefs = [node.attrib.get("href", "") for node in links if node.attrib.get("href")]
+        # Prefer an official PMMP link if the publisher includes one in the entry.
+        official_links = []
+        for node in BeautifulSoup(summary_html, "html.parser").select("a[href]"):
+            href = node.get("href", "")
+            if "marchespublics.gov.ma" in urlparse(href).netloc:
+                official_links.append(href)
+        url = official_links[0] if official_links else (hrefs[0] if hrefs else "")
+        if not title or not url:
+            continue
+
+        stable_id = entry_id or url
+        items[stable_id] = {
+            "id": stable_id,
+            "reference": stable_id,
+            "title": title[:1200],
+            "category": "",
+            "buyer": "",
+            "published": atom_text("updated") or atom_text("published"),
+            "deadline": "",
+            "place": "",
+            "url": url,
+            "source_label": "Portail officiel" if official_links else "Flux de veille (lien source)",
+            "summary": summary[:1200],
+            "matched_keywords": "Tous les secteurs",
+        }
+
+    if not items:
+        raise RuntimeError("Backup Atom feed loaded, but no usable tender notices were found.")
+    return items
+
+
 def parse_detail(ref, url):
     soup = get_soup(url)
     text = clean(soup.get_text(" ", strip=True))
@@ -188,6 +250,9 @@ def format_alert(item):
     place = html.escape(item.get("place") or "Non précisée")
     deadline = html.escape(item.get("deadline") or "Voir le lien officiel")
     url = html.escape(item["url"], quote=True)
+    source_label = html.escape(item.get("source_label", "Portail officiel"))
+    summary = html.escape(item.get("summary", ""))
+    summary_line = f"\\n\\n📝 <b>INFORMATIONS</b>\\n{summary}" if summary else ""
     return (
         "━━━━━━━━━━━━━━━━━━\n"
         "📢 <b>NOUVEL APPEL D’OFFRES</b>\n"
@@ -217,24 +282,30 @@ def main():
 
     state = load_state()
     seen = set(state.get("seen_ids", []))
-    links = collect_detail_links()
-    print(f"Found {len(links)} consultation detail links.")
+    source = "official"
+    try:
+        links = collect_detail_links()
+        print(f"Official portal: found {len(links)} consultation detail links.")
+    except Exception as official_error:
+        print(f"Official portal unavailable: {official_error}")
+        print("Trying the backup Atom feed.")
+        links = collect_feed_items()
+        source = "feed"
+        print(f"Backup feed: found {len(links)} recent notices.")
 
     current = set(links)
-    # One-time backlog delivery: send the 73 notices already collected in the
-    # initial baseline. Progress is saved after every successful Telegram send,
-    # so a retry continues without duplicating messages.
+    # One-time backlog delivery: progress is saved after every successful send.
     backfill_complete = state.get("backfill_complete", False)
     backfill_sent = set(state.get("backfill_sent_ids", []))
     new_items = []
     failed_ids = set()
-    for ref, url in links.items():
+    for ref, value in links.items():
         if backfill_complete and ref in seen:
             continue
         if not backfill_complete and ref in backfill_sent:
             continue
         try:
-            item = parse_detail(ref, url)
+            item = value if source == "feed" else parse_detail(ref, value)
             new_items.append(item)
         except requests.RequestException as exc:
             failed_ids.add(ref)
