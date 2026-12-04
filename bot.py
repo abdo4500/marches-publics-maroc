@@ -260,7 +260,8 @@ def format_alert(item):
         f"📦 <b>OBJET</b>\n{title}\n\n"
         f"📍 <b>VILLE</b>\n{place}\n\n"
         f"📅 <b>DATE LIMITE</b>\n{deadline}\n\n"
-        f"🔗 <a href=\"{url}\">CONSULTER L’ANNONCE OFFICIELLE</a>"
+        f"🔗 <a href=\"{url}\">CONSULTER L’ANNONCE ({source_label})</a>"
+        f"{summary_line}"
     )
 
 
