@@ -142,7 +142,8 @@ def collect_feed_items():
         if not title or not url:
             continue
 
-        stable_id = entry_id or url
+        official_ref = parse_qs(urlparse(url).query).get("refConsultation", [""])[0]
+        stable_id = official_ref or entry_id or url
         items[stable_id] = {
             "id": stable_id,
             "reference": stable_id,
