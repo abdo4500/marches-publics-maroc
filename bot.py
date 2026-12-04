@@ -2,6 +2,7 @@ import json
 import html
 import os
 import re
+import random
 import subprocess
 import sys
 import time
@@ -208,43 +209,60 @@ def telegram_send(message):
     chat_id = os.environ["TELEGRAM_CHAT_ID"]
     api = f"https://api.telegram.org/bot{token}/sendMessage"
 
-    # Retry temporary network/Telegram failures instead of stopping the whole scan.
-    for attempt in range(5):
+    # Exponential backoff for transient failures and Telegram flood control.
+    # Permanent formatting errors get one safe plain-text fallback attempt.
+    plain_fallback_used = False
+    last_error = None
+    for attempt in range(6):
         try:
-            response = requests.post(api, json={
+            payload = {
                 "chat_id": chat_id,
                 "text": message,
                 "parse_mode": "HTML",
-                "disable_web_page_preview": True
-            }, timeout=30)
+                "disable_web_page_preview": True,
+            }
+            if plain_fallback_used:
+                payload.pop("parse_mode", None)
+                payload["text"] = BeautifulSoup(message, "html.parser").get_text(" ", strip=True)
+
+            response = requests.post(api, json=payload, timeout=(10, 45))
             try:
-                payload = response.json()
+                result = response.json()
             except ValueError:
-                payload = {"description": response.text[:500]}
+                result = {"description": response.text[:500]}
 
-            if response.ok and payload.get("ok"):
-                return
+            if response.ok and result.get("ok"):
+                return True
 
-            description = str(payload.get("description", payload))
-            retryable = response.status_code == 429 or response.status_code >= 500
-            if not retryable:
-                raise RuntimeError(
-                    f"Telegram API error HTTP {response.status_code}: {description}"
-                )
+            description = str(result.get("description", result))
+            last_error = f"HTTP {response.status_code}: {description}"
+
+            if (response.status_code == 400 and not plain_fallback_used
+                    and ("parse" in description.lower() or "entity" in description.lower())):
+                plain_fallback_used = True
+                print("Telegram rejected HTML formatting; retrying this notice as plain text.")
+                continue
+
             if response.status_code == 429:
-                wait = int(payload.get("parameters", {}).get("retry_after", 5))
+                retry_after = result.get("parameters", {}).get("retry_after", 10)
+                wait = max(1, min(int(retry_after), 120)) + random.uniform(1, 3)
+            elif response.status_code >= 500:
+                wait = min(8 * (2 ** attempt), 90) + random.uniform(1, 5)
             else:
-                wait = min(5 * (attempt + 1), 30)
-        except (requests.ConnectionError, requests.Timeout) as exc:
-            if attempt == 4:
-                raise RuntimeError(f"Telegram connection failed after retries: {exc}") from exc
-            wait = min(5 * (attempt + 1), 30)
+                raise RuntimeError(f"Telegram rejected this notice: {last_error}")
 
-        if attempt < 4:
-            print(f"Temporary Telegram error; retrying in {wait}s (attempt {attempt + 1}/5).")
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            last_error = str(exc)
+            wait = min(8 * (2 ** attempt), 90) + random.uniform(1, 5)
+        except requests.RequestException as exc:
+            last_error = str(exc)
+            wait = min(8 * (2 ** attempt), 90) + random.uniform(1, 5)
+
+        if attempt < 5:
+            print(f"Temporary Telegram failure; retry {attempt + 1}/6 in {wait:.1f}s: {last_error}")
             time.sleep(wait)
 
-    raise RuntimeError("Telegram send failed after 5 attempts.")
+    raise RuntimeError(f"Telegram send failed after 6 attempts: {last_error}")
 
 
 def _short(value, limit):
@@ -253,38 +271,33 @@ def _short(value, limit):
 
 
 def format_alert(item):
-    # Telegram accepts at most 4096 characters. Keep a generous safety margin
-    # because HTML escaping can expand scraped text.
-    title = html.escape(_short(item.get("title") or "Objet non précisé", 650))
+    title = html.escape(_short(item.get("title") or "Objet non précisé", 700))
     place = html.escape(_short(item.get("place") or "Non précisée", 120))
-    deadline = html.escape(_short(item.get("deadline") or "Voir le lien de l'annonce", 120))
-    reference = html.escape(_short(item.get("reference") or item.get("id") or "N/A", 120))
+    deadline = html.escape(_short(item.get("deadline") or "Voir l'annonce", 120))
+    reference = html.escape(_short(item.get("reference") or item.get("id") or "N/A", 100))
+    buyer = html.escape(_short(item.get("buyer") or "Non précisé", 180))
+    category = html.escape(_short(item.get("category") or "Marché public", 120))
+    published = html.escape(_short(item.get("published") or "Voir l'annonce", 100))
     url = html.escape(str(item.get("url") or ""), quote=True)
-    source_label = html.escape(_short(item.get("source_label") or "Portail officiel", 80))
-    summary = html.escape(_short(item.get("summary") or "", 450))
+    source_label = html.escape(_short(item.get("source_label") or "Portail officiel", 70))
 
-    message = (
-        "━━━━━━━━━━━━━━━━━━\n"
-        "📢 <b>NOUVEL APPEL D’OFFRES</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        f"📌 <b>RÉFÉRENCE</b> : {reference}\n"
-        f"📦 <b>OBJET</b>\n{title}\n\n"
-        f"📍 <b>VILLE</b> : {place}\n"
-        f"📅 <b>DATE LIMITE</b> : {deadline}\n"
-        f"🔗 <a href=\"{url}\">OUVRIR L’ANNONCE — {source_label}</a>"
+    return (
+        "━━━━━━━━━━━━━━━━━━━━\\n"
+        "🇲🇦 <b>MARCHÉS PUBLICS MAROC</b>\\n"
+        "       <b>🔔 NOUVEL APPEL D’OFFRES</b>\\n"
+        "━━━━━━━━━━━━━━━━━━━━\\n\\n"
+        f"📌 <b>Référence :</b> <code>{reference}</code>\\n"
+        f"📦 <b>Objet du marché</b>\\n{title}\\n\\n"
+        f"🏛 <b>Maître d’ouvrage :</b> {buyer}\\n"
+        f"🗂 <b>Catégorie :</b> {category}\\n"
+        f"📍 <b>Lieu :</b> {place}\\n"
+        f"🗓 <b>Publication :</b> {published}\\n"
+        f"⏳ <b>Date limite :</b> {deadline}\\n\\n"
+        "━━━━━━━━━━━━━━━━━━━━\\n"
+        f"🔗 <a href=\"{url}\"><b>CONSULTER L’AVIS COMPLET</b></a>\\n"
+        f"🛰 <i>Source : {source_label}</i>\\n"
+        "━━━━━━━━━━━━━━━━━━━━"
     )
-    if summary:
-        message += f"\n\n📝 <b>DÉTAILS</b>\n{summary}"
-
-    if len(message) > 3800:
-        message = (
-            "📢 <b>NOUVEL APPEL D’OFFRES</b>\n"
-            f"Réf. : {reference}\n"
-            f"{_short(title, 350)}\n"
-            f"📅 {deadline}\n"
-            f"🔗 <a href=\"{url}\">Ouvrir l’annonce</a>"
-        )
-    return message
 
 
 def load_state():
@@ -391,7 +404,10 @@ def main():
         save_state(state)
         sent += 1
         print(f"Telegram confirmed notice {key}.")
-        time.sleep(1.2)
+        if pending:
+            delay = random.uniform(10, 20)
+            print(f"Next offer will be sent after {delay:.1f}s.")
+            time.sleep(delay)
 
     state["seen_ids"] = sorted(seen)
     state["pending_items"] = pending
