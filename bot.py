@@ -263,24 +263,24 @@ def format_alert(item):
     summary = html.escape(_short(item.get("summary") or "", 450))
 
     message = (
-        "━━━━━━━━━━━━━━━━━━\\n"
-        "📢 <b>NOUVEL APPEL D’OFFRES</b>\\n"
-        "━━━━━━━━━━━━━━━━━━\\n\\n"
-        f"📌 <b>RÉFÉRENCE</b> : {reference}\\n"
-        f"📦 <b>OBJET</b>\\n{title}\\n\\n"
-        f"📍 <b>VILLE</b> : {place}\\n"
-        f"📅 <b>DATE LIMITE</b> : {deadline}\\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "📢 <b>NOUVEL APPEL D’OFFRES</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"📌 <b>RÉFÉRENCE</b> : {reference}\n"
+        f"📦 <b>OBJET</b>\n{title}\n\n"
+        f"📍 <b>VILLE</b> : {place}\n"
+        f"📅 <b>DATE LIMITE</b> : {deadline}\n"
         f"🔗 <a href=\"{url}\">OUVRIR L’ANNONCE — {source_label}</a>"
     )
     if summary:
-        message += f"\\n\\n📝 <b>DÉTAILS</b>\\n{summary}"
+        message += f"\n\n📝 <b>DÉTAILS</b>\n{summary}"
 
     if len(message) > 3800:
         message = (
-            "📢 <b>NOUVEL APPEL D’OFFRES</b>\\n"
-            f"Réf. : {reference}\\n"
-            f"{_short(title, 350)}\\n"
-            f"📅 {deadline}\\n"
+            "📢 <b>NOUVEL APPEL D’OFFRES</b>\n"
+            f"Réf. : {reference}\n"
+            f"{_short(title, 350)}\n"
+            f"📅 {deadline}\n"
             f"🔗 <a href=\"{url}\">Ouvrir l’annonce</a>"
         )
     return message
@@ -310,7 +310,7 @@ def main():
     event_name = os.getenv("GITHUB_EVENT_NAME", "")
     # Scheduled runs follow the portal's published daily window in Morocco.
     # Manual runs and code pushes remain available for immediate testing.
-    if event_name == "schedule" and not (clock_time(7, 30) <= now.time() < clock_time(23, 59, 59)):
+    if event_name == "schedule" and now.time() < clock_time(7, 30):
         print(f"Outside portal monitoring hours: {now:%Y-%m-%d %H:%M:%S %Z}. Skipping scheduled scan.")
         return
 
