@@ -440,18 +440,25 @@ def main():
     # Telegram confirms success; failed messages remain for the next run.
     for key in list(pending.keys()):
         item = pending[key]
-        successful_recipients = 0
+        delivered_to = {str(value) for value in item.get("delivered_to", [])}
         failed_recipients = 0
         for recipient in subscribers:
+            if recipient in delivered_to:
+                continue
             try:
                 telegram_send(format_alert(item), recipient)
-                successful_recipients += 1
+                delivered_to.add(recipient)
+                item["delivered_to"] = sorted(delivered_to)
+                pending[key] = item
+                state["pending_items"] = pending
+                save_state(state)
             except Exception as exc:
                 failed_recipients += 1
                 print(f"Telegram send failed for notice {key} to {recipient}: {exc}")
-        if successful_recipients == 0:
+        missing_recipients = set(subscribers) - delivered_to
+        if missing_recipients:
             failed += 1
-            print(f"Telegram send failed for all subscribers for {key}; retained in pending queue.")
+            print(f"Notice {key} remains queued for {len(missing_recipients)} recipient(s).")
             continue
         seen.add(key)
         pending.pop(key, None)
@@ -459,7 +466,7 @@ def main():
         state["pending_items"] = pending
         save_state(state)
         sent += 1
-        print(f"Telegram confirmed notice {key}: {successful_recipients} recipient(s), {failed_recipients} failed recipient(s).")
+        print(f"Telegram confirmed notice {key}: delivered to all {len(subscribers)} subscriber(s).")
         if pending:
             delay = random.uniform(10, 20)
             print(f"Next offer will be sent after {delay:.1f}s.")
