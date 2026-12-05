@@ -436,9 +436,6 @@ def main():
     state["seen_ids"] = sorted(seen)
     save_state(state)
     print(f"Added {added} new notice(s) to durable queue; {len(pending)} waiting for Telegram.")
-    if backfill_today:
-        print(f"Backfill today's notices: queued {backfilled} notice(s) for all registered subscribers.")
-
     sent = 0
     failed = 0
     # Retry oldest queued alerts first. A notice is marked seen only after
