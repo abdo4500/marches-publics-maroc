@@ -204,9 +204,8 @@ def parse_detail(ref, url):
     }
 
 
-def telegram_send(message):
+def telegram_send(message, chat_id):
     token = os.environ["TELEGRAM_BOT_TOKEN"]
-    chat_id = os.environ["TELEGRAM_CHAT_ID"]
     api = f"https://api.telegram.org/bot{token}/sendMessage"
 
     # Exponential backoff for transient failures and Telegram flood control.
@@ -300,6 +299,55 @@ def format_alert(item):
     )
 
 
+def register_subscribers(state):
+    """Read /start and /stop commands and maintain the broadcast subscriber list."""
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    api = f"https://api.telegram.org/bot{token}/getUpdates"
+    subscribers = {str(value) for value in state.get("subscribers", [])}
+    admin_chat_id = os.getenv("TELEGRAM_CHAT_ID")
+    if admin_chat_id:
+        subscribers.add(str(admin_chat_id))
+
+    offset = int(state.get("telegram_update_offset", 0) or 0)
+    try:
+        response = requests.get(api, params={"offset": offset, "timeout": 0, "allowed_updates": json.dumps(["message"])}, timeout=20)
+        response.raise_for_status()
+        result = response.json()
+        if not result.get("ok"):
+            raise RuntimeError(result.get("description", "Telegram getUpdates failed"))
+        for update in result.get("result", []):
+            offset = max(offset, int(update.get("update_id", 0)) + 1)
+            message = update.get("message") or {}
+            chat = message.get("chat") or {}
+            chat_id = chat.get("id")
+            parts = clean(message.get("text", "")).split()
+            if chat_id is None or not parts:
+                continue
+            command = parts[0].split("@", 1)[0].lower()
+            chat_key = str(chat_id)
+            if command == "/start":
+                is_new = chat_key not in subscribers
+                subscribers.add(chat_key)
+                if is_new:
+                    try:
+                        telegram_send("✅ Vous êtes inscrit(e) aux alertes des nouveaux marchés publics marocains. Envoyez /stop pour arrêter.", chat_id)
+                    except Exception as exc:
+                        print(f"Could not send welcome message to {chat_key}: {exc}")
+                print(f"Telegram subscriber active: {chat_key}")
+            elif command == "/stop":
+                subscribers.discard(chat_key)
+                try:
+                    telegram_send("Vous êtes désinscrit(e) des alertes. Envoyez /start pour vous réinscrire.", chat_id)
+                except Exception as exc:
+                    print(f"Could not send unsubscribe confirmation to {chat_key}: {exc}")
+        state["telegram_update_offset"] = offset
+    except Exception as exc:
+        print(f"Could not read Telegram subscriber commands: {exc}")
+    state["subscribers"] = sorted(subscribers)
+    print(f"Telegram subscribers registered: {len(subscribers)}")
+    return sorted(subscribers)
+
+
 def load_state():
     try:
         return json.loads(STATE_PATH.read_text(encoding="utf-8") or "{}")
@@ -329,6 +377,8 @@ def main():
         return
 
     state = load_state()
+    subscribers = register_subscribers(state)
+    save_state(state)
     seen = {str(value) for value in state.get("seen_ids", [])}
     pending = state.get("pending_items", {})
     if not isinstance(pending, dict):
@@ -390,20 +440,26 @@ def main():
     # Telegram confirms success; failed messages remain for the next run.
     for key in list(pending.keys()):
         item = pending[key]
-        try:
-            telegram_send(format_alert(item))
-        except Exception as exc:
+        successful_recipients = 0
+        failed_recipients = 0
+        for recipient in subscribers:
+            try:
+                telegram_send(format_alert(item), recipient)
+                successful_recipients += 1
+            except Exception as exc:
+                failed_recipients += 1
+                print(f"Telegram send failed for notice {key} to {recipient}: {exc}")
+        if successful_recipients == 0:
             failed += 1
-            print(f"Telegram send failed for {key}; retained in pending queue: {exc}")
+            print(f"Telegram send failed for all subscribers for {key}; retained in pending queue.")
             continue
-
         seen.add(key)
         pending.pop(key, None)
         state["seen_ids"] = sorted(seen)
         state["pending_items"] = pending
         save_state(state)
         sent += 1
-        print(f"Telegram confirmed notice {key}.")
+        print(f"Telegram confirmed notice {key}: {successful_recipients} recipient(s), {failed_recipients} failed recipient(s).")
         if pending:
             delay = random.uniform(10, 20)
             print(f"Next offer will be sent after {delay:.1f}s.")
