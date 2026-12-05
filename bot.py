@@ -402,15 +402,13 @@ def main():
             print("Continuing with the durable Telegram pending queue.")
 
     added = 0
-    today = morocco_now().date()
-    backfill_today = (
-        event_name == "push"
-        and source == "official"
-        and state.get("last_backfill_date") != today.isoformat()
-    )
-    backfilled = 0
+    # Strict deduplication: never re-queue an alert already delivered or
+    # already waiting in the durable queue. In particular, pushes must not
+    # backfill today's notices because that can resend old alerts.
     for ref, value in links.items():
         key = str(ref)
+        if key in seen or key in pending:
+            continue
         try:
             if source == "feed":
                 item = value
@@ -430,26 +428,8 @@ def main():
                 "url": value,
                 "source_label": "Portail officiel",
             }
-        published = clean(str(item.get("published") or ""))
-        today_formats = {
-            today.strftime("%d/%m/%Y"),
-            today.strftime("%d-%m-%Y"),
-            today.strftime("%Y-%m-%d"),
-            today.strftime("%d/%m/%y"),
-        }
-        is_today = any(date_text in published for date_text in today_formats)
-        if backfill_today and is_today:
-            item["delivered_to"] = []
-            pending[key] = item
-            backfilled += 1
-            continue
-        if key in seen or key in pending:
-            continue
         pending[key] = item
         added += 1
-
-    if backfill_today:
-        state["last_backfill_date"] = today.isoformat()
 
     state["initialized"] = True
     state["pending_items"] = pending
