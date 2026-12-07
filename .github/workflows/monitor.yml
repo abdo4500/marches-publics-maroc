@@ -4,10 +4,10 @@ on:
   push:
     branches: [main]
   schedule:
-    # Run every 15 minutes across the UTC hours that cover Morocco's
-    # 07:30–00:00 portal window in both standard and Ramadan time.
-    # bot.py applies the exact Africa/Casablanca local-time gate.
-    - cron: "*/15 6-23 * * *"
+    # Scan every 10 minutes during the Moroccan portal window.
+    # GitHub cron is UTC; bot.py applies the Africa/Casablanca opening-time gate.
+    - cron: "*/10 7-23 * * *"
+    - cron: "0 0 * * *"
   workflow_dispatch:
 
 permissions:
