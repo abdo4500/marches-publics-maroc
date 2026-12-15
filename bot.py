@@ -122,9 +122,9 @@ NORMALIZED_KEYWORDS = [(keyword, normalize_text(keyword)) for keyword in KEYWORD
 
 
 def matching_keywords(item):
-    haystack = normalize_text(" ".join(str(item.get(field, "") or "") for field in (
-        "title", "category", "buyer", "summary", "search_text"
-    )))
+    # Strict relevance: match the tender's stated subject only.
+    # Do not match the buyer name, broad page text, or incidental mentions.
+    haystack = normalize_text(item.get("title", ""))
     return [original for original, normalized in NORMALIZED_KEYWORDS
             if normalized and normalized in haystack]
 
