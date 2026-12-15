@@ -2,6 +2,7 @@ import json
 import html
 import os
 import re
+import unicodedata
 import random
 import subprocess
 import sys
@@ -20,14 +21,83 @@ PORTAL = "https://www.marchespublics.gov.ma/index.php"
 STATE_PATH = Path("state.json")
 STATE_PATH.touch(exist_ok=True)
 KEYWORDS = [
-    "fourniture", "fournitures", "materiel agricole", "matériel agricole",
-    "equipement agricole", "équipement agricole", "agricole", "agriculture",
-    "tracteur", "moissonneuse", "motoculteur", "charrue", "semoir",
-    "irrigation", "goutte a goutte", "goutte-à-goutte", "pompage",
-    "pompe", "forage", "arrosage", "serre", "semence", "semences",
-    "engrais", "fertilisant", "phytosanitaire", "elevage", "élevage",
-    "apiculture", "ruche", "rucher", "abreuvement", "materiel d'elevage",
-    "matériel d'élevage", "alimentation animale", "equipements", "équipements"
+    # Coopératives et organisations agricoles
+    "cooperative", "cooperatives", "cooperative agricole", "cooperatives agricoles",
+    "cooperative rurale", "groupement agricole", "groupement d'interet economique agricole",
+    "gie agricole", "association agricole", "associations agricoles",
+    "organisation professionnelle agricole", "agriculteur", "agriculteurs",
+    "exploitant agricole", "producteurs agricoles", "agriculture solidaire",
+    "developpement agricole", "developpement rural", "agriculture familiale",
+    # Olives, oléiculture et huile d'olive
+    "oleicole", "oleicoles", "oleiculture", "olive", "olives", "olivier", "oliviers",
+    "huile d'olive", "huiles d'olive", "trituration des olives", "trituration",
+    "unite de trituration", "unite de production d'huile d'olive",
+    "extraction d'huile d'olive", "moulin a huile", "moulin a olives", "huilerie",
+    "margines", "grignons d'olives", "valorisation des olives",
+    "valorisation des produits oleicoles", "materiel oleicole", "equipement oleicole",
+    "plantation d'oliviers", "recolte des olives",
+    # Matériel, machines et outillage agricoles
+    "materiel agricole", "materiels agricoles", "equipement agricole",
+    "equipements agricoles", "machine agricole", "machines agricoles",
+    "machinisme agricole", "outillage agricole", "fournitures agricoles",
+    "tracteur", "tracteurs", "motoculteur", "motoculteurs", "moissonneuse",
+    "moissonneuses", "semoir", "semoirs", "charrue", "charrues",
+    "pulverisateur agricole", "pulverisateurs", "atomiseur agricole",
+    "broyeur agricole", "faucheuse", "faucheuses", "remorque agricole",
+    "remorques agricoles", "epandeur", "epandeurs", "motopompe", "motopompes",
+    "pompe agricole", "pompes agricoles", "ensileuse", "materiel de recolte",
+    "materiel de labour", "materiel de semis", "pieces de rechange agricoles",
+    # Irrigation et eau agricole
+    "irrigation", "irrigation agricole", "irrigation goutte a goutte",
+    "goutte a goutte", "systeme d'irrigation", "reseau d'irrigation",
+    "materiel d'irrigation", "equipement d'irrigation", "pompage solaire",
+    "pompage agricole", "pompe solaire", "pompes solaires", "forage agricole",
+    "puits agricoles", "bassin d'accumulation", "reservoir d'eau",
+    "citernes agricoles", "tuyaux d'irrigation", "filtres d'irrigation",
+    "programmateur d'irrigation", "station de pompage",
+    # Cultures, semences et intrants
+    "agriculture", "agricole", "agricoles", "production agricole",
+    "produits agricoles", "exploitation agricole", "cultures agricoles",
+    "cultures cerealieres", "cereales", "maraichage", "arboriculture",
+    "arboriculture fruitiere", "agrumes", "agrumiculture", "viticulture",
+    "culture de fruits", "culture de legumes", "plantation agricole",
+    "pepiniere agricole", "semence", "semences", "plants agricoles",
+    "plants fruitiers", "engrais", "fertilisant", "fertilisants",
+    "amendements agricoles", "phytosanitaire", "produits phytosanitaires",
+    "protection des cultures", "desherbage", "traitement phytosanitaire",
+    "fertigation",
+    # Stockage, transformation et conditionnement
+    "unite de valorisation agricole", "unite de transformation agricole",
+    "equipement de transformation agricole", "materiel de transformation agricole",
+    "conditionnement agricole", "emballage des produits agricoles",
+    "station de conditionnement", "chambre froide agricole", "chambre froide",
+    "entrepot frigorifique", "stockage agricole", "silo agricole",
+    "silos a cereales", "trieuse agricole", "calibreuse", "machine de lavage",
+    "machine de tri", "machine de conditionnement", "ligne de production agricole",
+    "concasseur", "sechoir agricole", "sechoir solaire",
+    # Élevage, apiculture et matériel associé
+    "elevage", "materiel d'elevage", "equipement d'elevage", "elevage bovin",
+    "elevage ovin", "elevage caprin", "aviculture", "apiculture",
+    "materiel apicole", "ruches", "ruche", "equipement apicole",
+    "materiel veterinaire", "abreuvoir", "mangeoire", "traite mecanique",
+    "machine a traire", "bergerie", "etable", "alimentation animale", "fourrage",
+    # Serres, horticulture et équipements spécialisés
+    "serre agricole", "serres agricoles", "construction de serres",
+    "filet agricole", "filet anti grele", "filet d'ombrage", "bache agricole",
+    "plastique agricole", "geomembrane", "materiel de pepiniere",
+    "equipement horticole", "materiel horticole", "debroussailleuse",
+    "tronconneuse", "taille haie", "broyeur de vegetaux", "materiel forestier",
+    # Programmes et prestations explicitement agricoles
+    "fourniture de materiel agricole", "acquisition de materiel agricole",
+    "achat de materiel agricole", "acquisition d'equipements agricoles",
+    "fourniture et installation d'equipements agricoles",
+    "installation d'equipements agricoles", "amenagement agricole",
+    "equipement des cooperatives", "appui aux cooperatives",
+    "soutien aux agriculteurs", "projet agricole", "programme agricole",
+    "subvention agricole", "developpement des filieres agricoles",
+    "filiere oleicole", "filiere agricole", "valorisation des produits du terroir",
+    "produits du terroir", "economie sociale et solidaire",
+    "agriculture durable", "agriculture biologique", "resilience agricole"
 ]
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; MarchesPublicsMarocAlert/1.0; +https://github.com/abdo4500/marches-publics-maroc)",
@@ -39,6 +109,24 @@ session.headers.update(HEADERS)
 
 def clean(text):
     return re.sub(r"\s+", " ", text or "").strip()
+
+
+def normalize_text(value):
+    value = unicodedata.normalize("NFKD", str(value or "").lower())
+    value = "".join(ch for ch in value if not unicodedata.combining(ch))
+    value = re.sub(r"[^a-z0-9]+", " ", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+NORMALIZED_KEYWORDS = [(keyword, normalize_text(keyword)) for keyword in KEYWORDS]
+
+
+def matching_keywords(item):
+    haystack = normalize_text(" ".join(str(item.get(field, "") or "") for field in (
+        "title", "category", "buyer", "summary", "search_text"
+    )))
+    return [original for original, normalized in NORMALIZED_KEYWORDS
+            if normalized and normalized in haystack]
 
 
 def get_soup(url):
@@ -157,7 +245,8 @@ def collect_feed_items():
             "url": url,
             "source_label": "Portail officiel" if official_links else "Flux de veille (lien source)",
             "summary": summary[:1200],
-            "matched_keywords": "Tous les secteurs",
+            "matched_keywords": "",
+            "search_text": (title + " " + summary)[:15000],
         }
 
     if not items:
@@ -200,7 +289,8 @@ def parse_detail(ref, url):
         "deadline": deadline,
         "place": place,
         "url": url,
-        "matched_keywords": "Tous les marchés publics (sans filtre de domaine)",
+        "matched_keywords": "",
+        "search_text": text[:15000],
     }
 
 
@@ -401,6 +491,13 @@ def main():
             print(f"Backup feed also unavailable: {feed_error}")
             print("Continuing with the durable Telegram pending queue.")
 
+    # Purge non-agricultural notices left by older versions of the bot.
+    old_pending_count = len(pending)
+    pending = {key: item for key, item in pending.items() if matching_keywords(item)}
+    removed_pending = old_pending_count - len(pending)
+    if removed_pending:
+        print(f"Removed {removed_pending} non-agricultural notice(s) from the pending queue.")
+
     added = 0
     # Strict deduplication: never re-queue an alert already delivered or
     # already waiting in the durable queue. In particular, pushes must not
@@ -428,6 +525,10 @@ def main():
                 "url": value,
                 "source_label": "Portail officiel",
             }
+        matches = matching_keywords(item)
+        if not matches:
+            continue
+        item["matched_keywords"] = ", ".join(matches[:10])
         pending[key] = item
         added += 1
 
