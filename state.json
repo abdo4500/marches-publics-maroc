@@ -593,5 +593,6 @@
     "649707814",
     "8097857380"
   ],
-  "last_backfill_date": "2026-12-05"
+  "last_backfill_date": "2026-12-05",
+  "bulk_resend_pending": true
 }
