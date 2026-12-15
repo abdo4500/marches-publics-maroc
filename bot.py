@@ -262,8 +262,11 @@ def parse_detail(ref, url):
         if marker in text:
             title = text.split(marker, 1)[1].split("Date de mise en ligne", 1)[0].strip()
             break
+    # Fail closed: only a real "Objet" field may be used for relevance.
+    # Never substitute the page title or any other page text.
     if not title:
-        title = clean(soup.title.get_text(" ", strip=True) if soup.title else "Nouvel appel d'offres")
+        print(f"Detail {ref}: Objet du marché not found; skipping.")
+        return None
 
     def field(*labels):
         for label in labels:
@@ -485,13 +488,16 @@ def main():
         print(f"Official portal: found {len(links)} consultation detail links.")
     except Exception as official_error:
         print(f"Official portal unavailable: {official_error}")
-        try:
-            links = collect_feed_items()
-            source = "feed"
-            print(f"Backup Atom feed: found {len(links)} recent notices.")
-        except Exception as feed_error:
-            print(f"Backup feed also unavailable: {feed_error}")
-            print("Continuing with the durable Telegram pending queue.")
+        if state.get("bulk_resend_pending"):
+            print("Bulk resend is pending; refusing feed fallback because it does not provide the official Objet field.")
+        else:
+            try:
+                links = collect_feed_items()
+                source = "feed"
+                print(f"Backup Atom feed: found {len(links)} recent notices.")
+            except Exception as feed_error:
+                print(f"Backup feed also unavailable: {feed_error}")
+                print("Continuing with the durable Telegram pending queue.")
 
     # Purge non-agricultural notices left by older versions of the bot.
     old_pending_count = len(pending)
@@ -501,38 +507,63 @@ def main():
         print(f"Removed {removed_pending} non-agricultural notice(s) from the pending queue.")
 
     added = 0
-    # Strict deduplication: never re-queue an alert already delivered or
-    # already waiting in the durable queue. In particular, pushes must not
-    # backfill today's notices because that can resend old alerts.
-    for ref, value in links.items():
-        key = str(ref)
-        if key in seen or key in pending:
-            continue
-        try:
-            if source == "feed":
-                item = value
-            else:
-                item = parse_detail(ref, value)
+    bulk_mode = bool(state.get("bulk_resend_pending"))
+    bulk_unresolved = False
+
+    if bulk_mode:
+        if source != "official" or not links:
+            bulk_unresolved = True
+            print("Bulk resend not started: official tender detail links are unavailable.")
+        else:
+            scanned = 0
+            matched = 0
+            for ref, url in links.items():
+                key = str(ref)
+                bulk_key = "bulk:" + key
+                if bulk_key in seen or bulk_key in pending:
+                    continue
+                try:
+                    item = parse_detail(ref, url)
+                    scanned += 1
+                except Exception as exc:
+                    bulk_unresolved = True
+                    print(f"Bulk resend: detail {key} could not be read; will retry: {exc}")
+                    continue
+                if item is None:
+                    continue
+                matches = matching_keywords(item)
+                if not matches:
+                    continue
                 item["source_label"] = "Portail officiel"
-        except Exception as exc:
-            # Keep a usable alert and its direct link even if the detail page
-            # temporarily fails. The item must not disappear between scans.
-            print(f"Detail unavailable for {ref}; keeping a link-only alert: {exc}")
-            item = {
-                "id": key,
-                "reference": key,
-                "title": f"Nouvel appel d'offres — Référence {key}",
-                "place": "",
-                "deadline": "",
-                "url": value,
-                "source_label": "Portail officiel",
-            }
-        matches = matching_keywords(item)
-        if not matches:
-            continue
-        item["matched_keywords"] = ", ".join(matches[:10])
-        pending[key] = item
-        added += 1
+                item["matched_keywords"] = ", ".join(matches[:10])
+                pending[bulk_key] = item
+                added += 1
+                matched += 1
+            print(f"BULK RESEND SCAN | official_details_read={scanned} | agriculture_matches={matched} | queued={added}")
+
+    else:
+        # Normal monitoring: strict deduplication of previously delivered notices.
+        for ref, value in links.items():
+            key = str(ref)
+            if key in seen or key in pending:
+                continue
+            try:
+                if source == "feed":
+                    item = value
+                else:
+                    item = parse_detail(ref, value)
+                    if item is None:
+                        continue
+                    item["source_label"] = "Portail officiel"
+            except Exception as exc:
+                print(f"Detail unavailable for {ref}; skipping because Objet cannot be verified: {exc}")
+                continue
+            matches = matching_keywords(item)
+            if not matches:
+                continue
+            item["matched_keywords"] = ", ".join(matches[:10])
+            pending[key] = item
+            added += 1
 
     state["initialized"] = True
     state["pending_items"] = pending
@@ -576,6 +607,15 @@ def main():
             delay = random.uniform(10, 20)
             print(f"Next offer will be sent after {delay:.1f}s.")
             time.sleep(delay)
+
+    if bulk_mode:
+        bulk_left = any(str(key).startswith("bulk:") for key in pending)
+        if not bulk_left and not bulk_unresolved:
+            state["bulk_resend_pending"] = False
+            print("BULK RESEND COMPLETE | all verified matching notices were processed.")
+        else:
+            state["bulk_resend_pending"] = True
+            print(f"BULK RESEND CONTINUES | remaining_bulk={sum(1 for key in pending if str(key).startswith('bulk:'))} | unresolved_details={bulk_unresolved}")
 
     state["seen_ids"] = sorted(seen)
     state["pending_items"] = pending
