@@ -479,8 +479,8 @@ def main():
     if not isinstance(pending, dict):
         pending = {}
 
-    # Discover new notices from the official portal; use the Atom feed only
-    # when the official listing is unavailable.
+    # Discover notices only from official tender detail pages.
+    # No Atom-feed fallback: relevance must be verified from the actual Objet field.
     source = "official"
     links = {}
     try:
@@ -488,16 +488,7 @@ def main():
         print(f"Official portal: found {len(links)} consultation detail links.")
     except Exception as official_error:
         print(f"Official portal unavailable: {official_error}")
-        if state.get("bulk_resend_pending"):
-            print("Bulk resend is pending; refusing feed fallback because it does not provide the official Objet field.")
-        else:
-            try:
-                links = collect_feed_items()
-                source = "feed"
-                print(f"Backup Atom feed: found {len(links)} recent notices.")
-            except Exception as feed_error:
-                print(f"Backup feed also unavailable: {feed_error}")
-                print("Continuing with the durable Telegram pending queue.")
+        print("Skipping new notices until the official Objet field can be checked; preserving the durable Telegram pending queue.")
 
     # Purge non-agricultural notices left by older versions of the bot.
     old_pending_count = len(pending)
