@@ -418,12 +418,14 @@ def register_subscribers(state):
             if command == "/start":
                 is_new = chat_key not in subscribers
                 subscribers.add(chat_key)
-                if is_new:
-                    try:
+                try:
+                    if is_new:
                         telegram_send("✅ Vous êtes inscrit(e) aux alertes des nouveaux marchés publics marocains. Envoyez /stop pour arrêter.", chat_id)
-                    except Exception as exc:
-                        print(f"Could not send welcome message to {chat_key}: {exc}")
-                print(f"Telegram subscriber active: {chat_key}")
+                    else:
+                        telegram_send("✅ Votre abonnement aux alertes est déjà actif. Vous recevrez les nouveaux marchés agricoles correspondants.", chat_id)
+                except Exception as exc:
+                    print(f"Could not send /start confirmation to {chat_key}: {exc}")
+                print(f"Telegram subscriber active: {chat_key} (new={is_new})")
             elif command == "/stop":
                 subscribers.discard(chat_key)
                 try:
