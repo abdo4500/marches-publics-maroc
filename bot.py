@@ -511,7 +511,9 @@ def main():
             for ref, url in links.items():
                 key = str(ref)
                 bulk_key = "bulk:" + key
-                if bulk_key in seen or bulk_key in pending:
+                # Backfill only notices never confirmed as delivered before.
+                # The ordinary ID in seen is the durable no-duplicate record.
+                if key in seen or key in pending or bulk_key in seen or bulk_key in pending:
                     continue
                 try:
                     item = parse_detail(ref, url)
