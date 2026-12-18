@@ -506,7 +506,8 @@
     "977305",
     "977311",
     "994129",
-    "bulk:1073645"
+    "bulk:1073645",
+    "bulk:1075041"
   ],
   "backfill_sent_ids": [
     "1059742",
@@ -593,7 +594,7 @@
     "863760"
   ],
   "pending_items": {},
-  "last_scan_local": "2026-12-18T13:31:48.628291+00:00",
+  "last_scan_local": "2026-12-18T13:53:32.005932+00:00",
   "last_scan_source": "official",
   "telegram_update_offset": 79169827,
   "subscribers": [
@@ -602,5 +603,5 @@
     "8097857380"
   ],
   "last_backfill_date": "2026-12-05",
-  "bulk_resend_pending": true
+  "bulk_resend_pending": false
 }
