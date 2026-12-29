@@ -605,8 +605,8 @@
     "863760"
   ],
   "pending_items": {},
-  "last_scan_local": "2026-12-28T17:21:09.033748+00:00",
-  "last_scan_source": "official",
+  "last_scan_local": "2026-12-29T15:38:33.850543+00:00",
+  "last_scan_source": "queue-only",
   "telegram_update_offset": 79169827,
   "subscribers": [
     "1514930240",
